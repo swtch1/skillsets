@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SETS_ROOT="${SKILLSETS_SETS_ROOT:-$HOME/.config/skillsets/sets}"
+
+usage() {
+  cat <<'EOF'
+skillsets - bundle named groups of Claude Code skills behind a single advertised loader.
+
+Usage:
+  skillsets list                 List available sets; mark currently loaded.
+  skillsets show <set>           Print a set's manifest and members.
+  skillsets load <set>           Symlink a set's member skills into <cwd>/.claude/skills/.
+  skillsets unload <set>         Remove this session's symlinks for <set>.
+  skillsets status               Show what's loaded in the current session/cwd.
+  skillsets gc [--all]           Remove this-session symlinks (or with --all, every skillset link in cwd).
+  skillsets paths                Print resolved paths.
+
+Notes:
+  - Scope is <cwd>/.claude/skills/. This is the only path Claude Code scans
+    for skills outside the user-global ~/.claude/skills/ and plugin paths.
+    --add-dir does NOT add new skill-scanning paths.
+  - Symlinks are named: <set>__<member>__<short-session-id>
+    so concurrent sessions in the same cwd do not trample each other's unloads.
+  - CLAUDE_CODE_SESSION_ID is read from the environment Claude Code sets.
+    Falls back to "nosess" if absent (e.g. when running outside Claude Code).
+
+Environment:
+  SKILLSETS_SETS_ROOT            Override default sets root (~/.config/skillsets/sets).
+  SKILLSETS_SCOPE_DIR            Override target dir (default: <cwd>/.claude/skills).
+                                Useful for tests.
+EOF
+}
+
+die() { echo "skillsets: $*" >&2; exit 1; }
+
+short_session_id() {
+  local sid="${CLAUDE_CODE_SESSION_ID:-nosess}"
+  # Take first 8 chars of UUID (minus hyphens) for compactness.
+  echo "${sid//-/}" | head -c 8
+}
+
+scope_dir() {
+  if [ -n "${SKILLSETS_SCOPE_DIR:-}" ]; then
+    echo "$SKILLSETS_SCOPE_DIR"
+  else
+    echo "$PWD/.claude/skills"
+  fi
+}
+
+set_root_for() {
+  local name="$1"
+  local dir="$SETS_ROOT/$name"
+  [ -d "$dir" ] || die "no such set: $name (looked in $SETS_ROOT)"
+  [ -f "$dir/set.json" ] || die "set $name is missing set.json"
+  echo "$dir"
+}
+
+members_for() {
+  local set_dir="$1"
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '.members[]' "$set_dir/set.json"
+  else
+    python3 -c 'import json,sys
+print("\n".join(json.load(open(sys.argv[1]))["members"]))' "$set_dir/set.json"
+  fi
+}
+
+manifest_field() {
+  local set_dir="$1" field="$2"
+  if command -v jq >/dev/null 2>&1; then
+    jq -r ".${field} // \"\"" "$set_dir/set.json"
+  else
+    python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+print(d.get(sys.argv[2],""))' "$set_dir/set.json" "$field"
+  fi
+}
+
+is_loaded_by_this_session() {
+  local set="$1"
+  local sid; sid="$(short_session_id)"
+  local dir; dir="$(scope_dir)"
+  [ -d "$dir" ] || return 1
+  compgen -G "$dir/${set}__*__${sid}" >/dev/null
+}
+
+cmd_list() {
+  if [ ! -d "$SETS_ROOT" ]; then
+    echo "no sets found (expected at $SETS_ROOT)"
+    return 0
+  fi
+  local any=0
+  for d in "$SETS_ROOT"/*/; do
+    [ -d "$d" ] || continue
+    [ -f "$d/set.json" ] || continue
+    any=1
+    local name desc loaded_marker=""
+    name="$(basename "$d")"
+    desc="$(manifest_field "$d" description)"
+    if is_loaded_by_this_session "$name"; then
+      loaded_marker=" [loaded in this session]"
+    fi
+    printf '%s%s\n  %s\n' "$name" "$loaded_marker" "$desc"
+  done
+  [ "$any" -eq 1 ] || echo "no sets found in $SETS_ROOT"
+}
+
+cmd_show() {
+  local name="${1:-}"
+  [ -n "$name" ] || die "usage: skillsets show <set>"
+  local dir
+  dir="$(set_root_for "$name")"
+  echo "name:        $(manifest_field "$dir" name)"
+  echo "description: $(manifest_field "$dir" description)"
+  echo "path:        $dir"
+  echo "members:"
+  members_for "$dir" | sed 's/^/  - /'
+}
+
+cmd_load() {
+  local name="${1:-}"
+  [ -n "$name" ] || die "usage: skillsets load <set>"
+  local dir; dir="$(set_root_for "$name")"
+  local skills_dir; skills_dir="$(scope_dir)"
+  local sid; sid="$(short_session_id)"
+  mkdir -p "$skills_dir"
+
+  local linked=0
+  while IFS= read -r member; do
+    [ -n "$member" ] || continue
+    local src="$dir/skills/$member"
+    [ -d "$src" ] || die "set $name declares member '$member' but $src does not exist"
+    [ -f "$src/SKILL.md" ] || die "$src/SKILL.md missing"
+    local dest="$skills_dir/${name}__${member}__${sid}"
+    ln -sfn "$src" "$dest"
+    linked=$((linked + 1))
+  done < <(members_for "$dir")
+
+  echo "Loaded skillset '$name' ($linked member skill(s)) into $skills_dir."
+  echo "Members become invocable on the NEXT turn (Claude Code rescans the cwd's .claude/skills/ between turns)."
+}
+
+cmd_unload() {
+  local name="${1:-}"
+  [ -n "$name" ] || die "usage: skillsets unload <set>"
+  local skills_dir; skills_dir="$(scope_dir)"
+  local sid; sid="$(short_session_id)"
+  local removed=0
+  shopt -s nullglob
+  for link in "$skills_dir/${name}__"*"__${sid}"; do
+    rm -f "$link"
+    removed=$((removed + 1))
+  done
+  echo "Unloaded skillset '$name' ($removed link(s) removed from $skills_dir for session $sid)."
+  echo "Members disappear from the available skill list on the NEXT turn."
+}
+
+cmd_status() {
+  local skills_dir; skills_dir="$(scope_dir)"
+  local sid; sid="$(short_session_id)"
+  echo "scope dir:  $skills_dir"
+  echo "session id: $sid"
+  local any=0
+  declare -A seen=()
+  shopt -s nullglob
+  for link in "$skills_dir"/*"__${sid}"; do
+    [ -L "$link" ] || continue
+    local base set_name
+    base="$(basename "$link")"
+    # base = <set>__<member>__<sid>
+    set_name="${base%%__*}"
+    if [ -z "${seen[$set_name]:-}" ]; then
+      echo "  loaded: $set_name"
+      seen[$set_name]=1
+      any=1
+    fi
+  done
+  [ "$any" -eq 1 ] || echo "  (nothing loaded in this session)"
+}
+
+cmd_gc() {
+  local mode="${1:-session}"
+  local skills_dir; skills_dir="$(scope_dir)"
+  local sid; sid="$(short_session_id)"
+  [ -d "$skills_dir" ] || { echo "nothing to gc (no $skills_dir)"; return 0; }
+  local removed=0
+  shopt -s nullglob
+  case "$mode" in
+    --all)
+      # Match the exact skillset naming: <set>__<member>__<8-hex-session-id>.
+      # The 8-hex anchor avoids nuking unrelated user-created entries that happen
+      # to contain double-underscores.
+      for link in "$skills_dir"/*__*__[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]; do
+        [ -L "$link" ] || continue
+        rm -f "$link"
+        removed=$((removed + 1))
+      done
+      ;;
+    session|"")
+      for link in "$skills_dir"/*"__${sid}"; do
+        [ -L "$link" ] || continue
+        rm -f "$link"
+        removed=$((removed + 1))
+      done
+      ;;
+    *) die "gc: unknown mode '$mode' (try: --all)" ;;
+  esac
+  echo "skillsets gc: removed $removed link(s)"
+}
+
+cmd_paths() {
+  echo "sets root:  $SETS_ROOT"
+  echo "scope dir:  $(scope_dir)"
+  echo "session id: $(short_session_id)"
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    list)    cmd_list "$@" ;;
+    show)    cmd_show "$@" ;;
+    load)    cmd_load "$@" ;;
+    unload)  cmd_unload "$@" ;;
+    status)  cmd_status "$@" ;;
+    gc)      cmd_gc "$@" ;;
+    paths)   cmd_paths "$@" ;;
+    ""|-h|--help|help) usage ;;
+    *) die "unknown command: $cmd (try: skillsets help)" ;;
+  esac
+}
+
+main "$@"

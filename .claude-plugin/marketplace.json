@@ -4,15 +4,15 @@
     "name": "Josh Thornton"
   },
   "metadata": {
-    "description": "Dynamically load sets of skills in Claude Code.",
-    "version": "0.0.1"
+    "description": "Bundle named groups of skills behind a single advertised loader. Members stay quiet by default and become individually invocable only when the set is loaded for the current session.",
+    "version": "0.1.0"
   },
   "plugins": [
     {
       "name": "skillsets",
       "source": "./",
-      "description": "Dynamically load sets of skills in Claude Code.",
-      "version": "0.0.1",
+      "description": "Bundle named groups of skills behind a single advertised loader. Members stay quiet by default and become individually invocable only when the set is loaded for the current session.",
+      "version": "0.1.0",
       "author": {
         "name": "Josh Thornton"
       }
