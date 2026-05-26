@@ -1,0 +1,21 @@
+{
+  "name": "skillsets",
+  "owner": {
+    "name": "Josh Thornton"
+  },
+  "metadata": {
+    "description": "Dynamically load sets of skills in Claude Code.",
+    "version": "0.0.1"
+  },
+  "plugins": [
+    {
+      "name": "skillsets",
+      "source": "./",
+      "description": "Dynamically load sets of skills in Claude Code.",
+      "version": "0.0.1",
+      "author": {
+        "name": "Josh Thornton"
+      }
+    }
+  ]
+}

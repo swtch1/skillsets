@@ -1,0 +1,8 @@
+{
+  "name": "skillsets",
+  "version": "0.0.1",
+  "description": "Dynamically load sets of skills in Claude Code.",
+  "author": {
+    "name": "Josh Thornton"
+  }
+}
